@@ -1,0 +1,182 @@
+/* Neon Sign: colors, lettering, buttons and screens. Load it after style.css,
+   which owns layout and position. Nothing here moves, so there is nothing to
+   turn off for reduced motion. */
+
+:root {
+  color-scheme: dark;
+  --page: #08070f;
+  --core: #fff6ee; /* the bright middle of every tube, and all lettering */
+  --pale: #b9adff;
+  --panel: #15112a;
+}
+
+body {
+  background: var(--page);
+  color: var(--core);
+  font-family: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Nunito", system-ui, sans-serif;
+}
+
+/* ---- Over the playfield ---- */
+
+#hud, #level {
+  font-size: clamp(16px, 4.7vw, 18px);
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+
+#level { text-shadow: 0 0 10px #8c7bff; }
+#score { text-shadow: 0 0 10px #ff4fa3; }
+#lives { text-shadow: 0 0 10px #1f9fc0; }
+
+#message {
+  border-radius: 14px;
+  background: rgb(8 7 15 / .82);
+  font-weight: 600;
+  text-shadow: 0 0 12px #8c7bff;
+}
+
+#message:empty { background: none; }
+
+/* ---- Screens. Each has its own tube color ---- */
+
+.screen {
+  --tube: #b9adff;
+  --glow: #8c7bff99;
+  background: rgb(8 7 15 / .88); /* the stopped game shows faintly behind */
+  color: var(--core);
+  text-align: center;
+}
+
+#start { --tube: #ff4fa3; --glow: #ff4fa399; }
+#cleared { --tube: #3dff9e; --glow: #3dff9e80; }
+#gameover { --tube: #ff9b3d; --glow: #ff9b3d80; }
+#win { --tube: #f7e04b; --glow: #f7e04b80; }
+
+/* The title is a sign built like a two-hit brick: a tube inside a tube. */
+.screen h1 {
+  padding: .5em .7em;
+  border: 1.5px solid var(--core);
+  border-radius: 18px;
+  background: var(--page);
+  box-shadow:
+    0 0 0 2px var(--tube),
+    0 0 18px 2px var(--glow),
+    inset 0 0 0 2px var(--tube),
+    inset 0 0 0 6px var(--page),
+    inset 0 0 0 7.5px var(--tube),
+    inset 0 0 20px 4px var(--glow);
+  font-size: clamp(26px, 8vmin, 46px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: .02em;
+  text-shadow: 0 0 14px var(--glow); /* any brighter and the letters lose contrast */
+}
+
+.screen p, .screen label {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+/* ---- Buttons ---- */
+
+.button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 clamp(8px, 4vw, 16px);
+  border: 2.5px solid var(--pale);
+  border-radius: 22px;
+  background: var(--panel);
+  box-shadow: 0 0 12px #8c7bff99, inset 0 0 8px #8c7bff66;
+  color: var(--core);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  cursor: pointer;
+}
+
+/* The way forward is bigger and takes its screen's color. */
+.screen .button:not([aria-pressed]) {
+  min-height: 52px;
+  padding-inline: 28px;
+  border-color: var(--tube);
+  border-radius: 26px;
+  box-shadow: 0 0 14px var(--glow), inset 0 0 10px var(--glow);
+  font-size: 20px;
+}
+
+.button:active { background: #3a2f6b; }
+
+/* On and off differ by shape as well as color: an empty tube or a full one. */
+.button[aria-pressed]::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: .75em;
+  height: .75em;
+  margin-right: .5em;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.button[aria-pressed="true"] {
+  background: var(--pale);
+  color: var(--panel);
+}
+
+.button[aria-pressed="true"]::before { background: currentColor; }
+
+.button:focus-visible, .screen input:focus-visible {
+  outline: 3px solid #f7e04b;
+  outline-offset: 3px;
+}
+
+/* ---- Volume: a bead of light on a tube ---- */
+
+.screen input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 44px; /* the whole height can be touched */
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.screen input[type="range"]::-webkit-slider-runnable-track {
+  box-sizing: border-box;
+  height: 12px;
+  border: 2.5px solid var(--pale);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 0 10px #8c7bff80;
+}
+
+.screen input[type="range"]::-moz-range-track {
+  box-sizing: border-box;
+  height: 12px;
+  border: 2.5px solid var(--pale);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 0 10px #8c7bff80;
+}
+
+.screen input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -10.5px; /* centers it on the track */
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 12px #fff;
+}
+
+.screen input[type="range"]::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 12px #fff;
+}
