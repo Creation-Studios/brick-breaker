@@ -65,8 +65,12 @@ export function startGame({ levels, settings, text, art, sound }) {
     else pause();
   });
   // Nothing un-pauses the game when the player comes back.
-  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
-  addEventListener('pagehide', pause);
+  function leave() {
+    sound.stop(); // on every screen: a level's end has a sound of its own
+    pause();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
+  addEventListener('pagehide', leave);
 
   // Browsers differ in which part of a tap lets sound start, so all of them try,
   // every time, because a phone may stop the sound while it's locked.

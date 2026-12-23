@@ -7,6 +7,13 @@ export function createScreens(save, text, actions) {
   const sections = [...document.querySelectorAll('.screen')];
   const device = matchMedia('(hover: hover) and (pointer: fine)').matches ? 'computer' : 'touch';
 
+  // Screens focus their main button, so Enter works. The ring around it is only
+  // useful with a keyboard, so style.css hides it while this class is on.
+  const setTouch = (value) => document.documentElement.classList.toggle('touch', value);
+  setTouch(device === 'touch');
+  addEventListener('pointerdown', (event) => setTouch(event.pointerType !== 'mouse'), true);
+  addEventListener('keydown', () => setTouch(false), true);
+
   const words = {
     '#start h1': text.start.title,
     '#start .how-to': text.start.howTo[device],

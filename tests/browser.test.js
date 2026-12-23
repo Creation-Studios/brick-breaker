@@ -1,5 +1,5 @@
 // The game in a real browser. Uses Chromium; set BROWSER=webkit to use WebKit.
-// art/ and audio/ are replaced by tests/stubs/. Set REAL=1 to use the game's own.
+// A few tests swap art/ and audio/ for tests/stubs/, which records every call.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -7,7 +7,6 @@ import { serve } from './serve.js';
 
 const playwright = createRequire(import.meta.url)('playwright');
 const browserType = playwright[process.env.BROWSER || 'chromium'];
-const REAL = process.env.REAL === '1';
 
 const PHONE = { viewport: { width: 390, height: 664 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
 const COMPUTER = { viewport: { width: 1920, height: 1080 } };
@@ -31,7 +30,7 @@ after(async () => {
 // error or outside request. Tests that read the stubs' records set `stubs`.
 function visit(name, options, run, { stubs = false } = {}) {
   test(name, async () => {
-    const site = REAL && !stubs ? realSite : stubSite;
+    const site = stubs ? stubSite : realSite;
     const context = await browser.newContext(options);
     try {
       const problems = [];
@@ -634,6 +633,16 @@ visit('the Start tap and every later tap and key try to turn sound on', PHONE, a
   assert.equal((await named(page, 'stop')).length, 1, 'pausing stops the sound');
 }, { stubs: true });
 
+play('hiding the page stops the sound on every screen, and the end screens let it finish', PHONE, async (page) => {
+  await page.touchscreen.tap(200, 600);
+  await breakLastBrick(page);
+  await waitForScreen(page, 'cleared');
+  assert.equal((await named(page, 'stop')).length, 0);
+  await setHidden(page, true);
+  assert.ok((await named(page, 'stop')).length > 0);
+  assert.equal(await openScreen(page), 'cleared');
+}, { stubs: true });
+
 chromiumOnly('mute and volume work on both screens, and a thumb can slide the volume', PHONE, async (page, open) => {
   await page.close();
   page = await open();
@@ -682,7 +691,387 @@ visit('reduced motion follows the device until the player changes it', PHONE, as
   assert.equal(await pressed(), 'false', 'and is remembered');
 }, { stubs: true });
 
+// --- The game's own art and sound ---
+
+// Records what is really played and painted, with the frame it happened in.
+// document.timeline.currentTime stays the same for the whole of a frame.
+function record() {
+  window.tones = []; // one for each oscillator: { frame, notes }, notes in Hz
+  // The frame of each line and shape drawn straight onto the game's canvas. Only
+  // effects draw lines there, and only the ball's tail draws shapes.
+  window.strokes = [];
+  window.fills = [];
+  const frame = () => document.timeline.currentTime;
+
+  const notes = new WeakMap();
+  const { setValueAtTime } = AudioParam.prototype;
+  AudioParam.prototype.setValueAtTime = function set(value, time) {
+    notes.set(this, [...(notes.get(this) ?? []), value]);
+    return setValueAtTime.call(this, value, time);
+  };
+  const { start } = AudioScheduledSourceNode.prototype;
+  AudioScheduledSourceNode.prototype.start = function play(...when) {
+    window.tones.push({ frame: frame(), notes: notes.get(this.frequency) });
+    return start.apply(this, when);
+  };
+  const { connect } = AudioNode.prototype;
+  AudioNode.prototype.connect = function join(to, ...rest) {
+    if (to instanceof AudioDestinationNode) {
+      window.audio = this.context;
+      window.meter = this.context.createAnalyser(); // hears exactly what the speaker gets
+      window.meter.fftSize = 32768; // about 0.7 seconds
+      connect.call(this, window.meter);
+    }
+    return connect.call(this, to, ...rest);
+  };
+  for (const [name, list] of [['stroke', window.strokes], ['fill', window.fills]]) {
+    const paint = CanvasRenderingContext2D.prototype[name];
+    CanvasRenderingContext2D.prototype[name] = function draw(...shape) {
+      if (this.canvas.isConnected) list.push(frame());
+      return paint.apply(this, shape);
+    };
+  }
+}
+
+// Opens the real game with the recorder on, at the level given (from 0), with
+// the ball launched.
+function playReal(name, options, level, run) {
+  visit(name, options, async (page) => {
+    await page.addInitScript(record);
+    if (level) await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [KEY, { run: { level, score: 0, lives: 3 } }]);
+    await page.reload();
+    await waitForScreen(page, 'start');
+    assert.equal(await page.evaluate(() => window.audio), undefined, 'no sound is set up before a tap');
+    await page.tap(level ? '#continue' : '#new-game');
+    await page.waitForFunction(() => window.audio?.state === 'running');
+    await run(page);
+  });
+}
+
+const launch = (page) => page.touchscreen.tap(200, 600);
+
+// Sounds are stacks of tones: the lowest, and others at 3, 5 or 7 times its
+// pitch. Returns the notes of each stack's lowest.
+const heard = (page) => page.evaluate(() => {
+  const isOver = (high, low) => high.frame === low.frame && high.notes.length === low.notes.length
+    && [3, 5, 7].some((times) => high.notes.every((note, i) => Math.abs(note / low.notes[i] - times) < 1e-6));
+  return window.tones.filter((tone) => !window.tones.some((other) => isOver(tone, other))).map((tone) => tone.notes);
+});
+
+// Moves the ball, waits for a sound, and returns the notes of all that played.
+async function hear(page, ball) {
+  await page.evaluate((values) => {
+    window.tones.length = 0;
+    window.strokes.length = 0;
+    Object.assign(window.brickBreaker.ball, values);
+  }, ball);
+  await page.waitForFunction(() => window.tones.length);
+  await page.waitForTimeout(60);
+  return heard(page);
+}
+
+// Where to put the ball to hit a brick of the bottom row from below.
+const under = (page, column) => page.evaluate((wanted) => {
+  const { bricks } = window.brickBreaker;
+  const brick = bricks.findLast((one) => one.column === wanted);
+  return { x: brick.x + brick.width / 2, y: brick.y + brick.height + 20, vx: 0, vy: -300 };
+}, column);
+const overPaddle = { x: 180, y: 415, vx: 0, vy: 300 };
+
+playReal('six different sounds: paddle, wall, brick, lost ball, level cleared and game over', PHONE, 0, async (page) => {
+  await launch(page);
+  const [paddle] = await hear(page, overPaddle);
+  const [wall] = await hear(page, { x: 20, y: 350, vx: -300, vy: 0 });
+  const [brick] = await hear(page, await under(page, 0));
+  const lost = await hear(page, { x: 20, y: 535, vx: 0, vy: 300 });
+  assert.equal(lost.length, 1);
+  await launch(page);
+  await page.evaluate(() => { window.tones.length = 0; });
+  await breakLastBrick(page);
+  await waitForScreen(page, 'cleared');
+  const cleared = await heard(page);
+  assert.equal(cleared.length, 2, 'the last brick, then level cleared');
+  await page.tap('#next-level');
+  await page.evaluate(() => { window.brickBreaker.lives = 1; });
+  await launch(page);
+  const gameover = await hear(page, { x: 20, y: 535, vx: 0, vy: 300 });
+  assert.equal(gameover.length, 1, 'losing the last life plays only game over');
+  const six = [paddle, wall, brick, lost[0], cleared[1], gameover[0]].map((notes) => notes.join());
+  assert.equal(new Set(six).size, 6, six.join(' | '));
+});
+
+const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1, `${message ?? 'pitch'}: ${actual}, not ${expected}`);
+
+playReal('the pitch rises with each brick in a row and starts again at the paddle', PHONE, 0, async (page) => {
+  await launch(page);
+  const pitches = [];
+  for (const column of [0, 1, 2, 3, 4]) pitches.push((await hear(page, await under(page, column)))[0][0]);
+  [440, 554.37, 659.26, 739.99, 830.61].forEach((hz, i) => near(pitches[i], hz, `brick ${i + 1}`)); // A, C#, E, F#, G#
+  await hear(page, overPaddle);
+  near((await hear(page, await under(page, 5)))[0][0], 440, 'after the paddle');
+});
+
+playReal('a crack plays the brick sound at the pitch already reached', PHONE, 2, async (page) => {
+  await launch(page);
+  await hear(page, await under(page, 2));
+  const [second] = await hear(page, await under(page, 4));
+  assert.deepEqual(await hear(page, await under(page, 0)), [second], 'the crack');
+  near((await hear(page, await under(page, 0)))[0][0], 659.26, 'the break');
+});
+
+playReal('there is no music', PHONE, 0, async (page) => {
+  await page.waitForTimeout(1500);
+  assert.deepEqual(await heard(page), []);
+});
+
+playReal('a break or crack is drawn in the same frame as its sound', PHONE, 2, async (page) => {
+  await launch(page);
+  for (const [column, type] of [[0, 'crack'], [0, 'break'], [2, 'break']]) {
+    await hear(page, await under(page, column));
+    const [sounded, drawn] = await page.evaluate(() => [window.tones[0].frame, window.strokes[0]]);
+    assert.ok(drawn > 0 && drawn === sounded, `${type}: sound in frame ${sounded}, effect in frame ${drawn}`);
+    await page.waitForTimeout(600); // the effect ends
+  }
+});
+
+playReal('pausing in the middle of an effect freezes it, even after leaving and returning, and Resume finishes it', PHONE, 2, async (page) => {
+  await launch(page);
+  const look = () => page.evaluate(() => {
+    const { ball, paddle } = window.brickBreaker;
+    return { ball: { ...ball }, paddle: { ...paddle }, strokes: window.strokes.length, picture: document.querySelector('canvas').toDataURL() };
+  });
+  await page.evaluate((ball) => {
+    window.strokes.length = 0;
+    Object.assign(window.brickBreaker.ball, ball);
+  }, await under(page, 2));
+  // Pauses a few frames into the break, which lasts half a second.
+  await page.evaluate(() => new Promise((done) => {
+    let frames = 0;
+    requestAnimationFrame(function watch() {
+      if (window.strokes.length) frames += 1;
+      if (frames < 4) requestAnimationFrame(watch);
+      else {
+        document.querySelector('#pause').click();
+        done();
+      }
+    });
+  }));
+  await nextFrame(page);
+  const frozen = await look();
+  assert.ok(frozen.strokes > 0, 'an effect is showing');
+  await setHidden(page, true);
+  await setHidden(page, false);
+  await page.waitForTimeout(800); // longer than the whole effect
+  const { picture, ...rest } = await look();
+  const { picture: frozenPicture, ...frozenRest } = frozen;
+  assert.deepEqual(rest, frozenRest);
+  assert.ok(picture === frozenPicture, 'the picture changed while paused');
+  assert.equal(await openScreen(page), 'paused');
+  await page.tap('#resume');
+  await nextFrame(page);
+  assert.ok((await look()).strokes > frozen.strokes, 'the effect carries on');
+  // Out of the way, so losing the ball doesn't start another effect.
+  await page.evaluate(() => Object.assign(window.brickBreaker.ball, { x: 20, y: 350, vx: 0, vy: -1 }));
+  await page.waitForTimeout(700);
+  const { strokes } = await look();
+  await nextFrame(page);
+  assert.equal((await look()).strokes, strokes, 'and then ends');
+});
+
+visit('only code is loaded: no image, font or audio files', PHONE, async (page) => {
+  const files = await page.evaluate(() => performance.getEntriesByType('resource').map(({ name }) => name).filter((name) => !name.startsWith('data:')));
+  for (const name of ['art/art.js', 'art/art.css', 'audio/audio.js']) assert.ok(files.some((file) => file.endsWith(name)), name);
+  assert.deepEqual(files.filter((file) => !/\.(js|css)$/.test(file)), []);
+});
+
+playReal('mute silences everything, and volume changes how loud it all is', PHONE, 0, async (page) => {
+  await launch(page);
+  // The loudest moment of a paddle bounce, as sent to the speaker.
+  const loudness = async () => {
+    await page.waitForTimeout(900); // the meter forgets what came before
+    await page.tap('#resume');
+    await page.evaluate((ball) => Object.assign(window.brickBreaker.ball, ball), overPaddle);
+    await page.waitForFunction(() => window.brickBreaker.ball.vy < 0);
+    await page.waitForTimeout(150);
+    const peak = await page.evaluate(() => {
+      const wave = new Float32Array(window.meter.fftSize);
+      window.meter.getFloatTimeDomainData(wave);
+      return wave.reduce((most, one) => Math.max(most, Math.abs(one)), 0);
+    });
+    await page.tap('#pause');
+    return peak;
+  };
+  await page.tap('#pause');
+  const full = await loudness();
+  assert.ok(full > 0.1, `full volume reaches ${full}`);
+  await page.fill('#paused .volume input', '40');
+  const lower = await loudness();
+  assert.ok(Math.abs(lower / full - 0.4) < 0.05, `40% volume reaches ${lower} of ${full}`);
+  await page.fill('#paused .volume input', '0');
+  assert.equal(await loudness(), 0, 'volume 0');
+  await page.fill('#paused .volume input', '100');
+  await page.tap('#paused .mute');
+  assert.equal(await loudness(), 0, 'muted');
+  await page.tap('#paused .mute');
+  assert.ok(await loudness() > 0.1, 'unmuted');
+});
+
+// The brightness, 0 to 255, of every pixel in a box given in field units.
+const brightness = (page, box) => page.evaluate(({ x, y, width, height }) => {
+  const canvas = document.querySelector('canvas');
+  const scale = canvas.width / 360;
+  const { data } = canvas.getContext('2d').getImageData(...[x, y, width, height].map((one) => Math.round(one * scale)));
+  return Array.from({ length: data.length / 4 }, (_, i) => Math.round((data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3));
+}, box);
+const brickBox = (page, column) => page.evaluate((wanted) => {
+  const { x, y, width, height } = window.brickBreaker.bricks.findLast((one) => one.column === wanted);
+  return { x, y, width, height };
+}, column);
+// The share of pixels that are clearly lighter or darker.
+const difference = (one, other) => one.filter((value, i) => Math.abs(value - other[i]) > 50).length / one.length;
+
+playReal('the two brick types differ in shape, and a crack is plain to see', PHONE, 2, async (page) => {
+  const box = await brickBox(page, 0);
+  const whole = await brightness(page, box);
+  const normal = await brightness(page, await brickBox(page, 2)); // same row, so the same color
+  assert.ok(difference(whole, normal) > 0.1, `only ${difference(whole, normal)} differs between the types`);
+  await launch(page);
+  await hear(page, await under(page, 0));
+  await page.waitForTimeout(500); // the effect ends
+  assert.equal(await page.evaluate(() => window.brickBreaker.bricks.findLast((one) => one.column === 0).cracked), true);
+  const cracked = await brightness(page, box);
+  assert.ok(difference(whole, cracked) > 0.1, `only ${difference(whole, cracked)} changed`);
+});
+
+for (const [how, options, calm] of [
+  ['with full motion, breaks flash and throw pieces', PHONE, false],
+  ['reduced motion from the device removes flashes and flying pieces', { ...PHONE, reducedMotion: 'reduce' }, true],
+  ['reduced motion from the button removes flashes and flying pieces', PHONE, true],
+]) {
+  playReal(how, options, 2, async (page) => {
+    if (calm && !options.reducedMotion) {
+      await page.tap('#pause');
+      await page.tap('#paused .motion');
+      await page.tap('#resume');
+    }
+    await launch(page);
+    const box = await brickBox(page, 0);
+    // Hits the same brick twice: a crack, then a break. The ball stays below it,
+    // so anything that changes just above the brick is an effect.
+    for (const type of ['crack', 'break']) {
+      const ball = await under(page, 0);
+      const result = await page.evaluate(({ values, x, y, width }) => new Promise((done) => {
+        const game = window.brickBreaker;
+        game.bricks.splice(0, game.bricks.length, ...game.bricks.filter((one) => one.row === 6)); // clears the space above
+        const canvas = document.querySelector('canvas');
+        const scale = canvas.width / 360;
+        const above = () => canvas.getContext('2d').getImageData(...[x, y - 26, width, 12].map((one) => Math.round(one * scale))).data;
+        let before;
+        let most = 0;
+        const began = performance.now();
+        const look = () => {
+          const now = above();
+          before ??= now;
+          for (let i = 0; i < now.length; i++) most = Math.max(most, Math.abs(now[i] - before[i]));
+          if (performance.now() - began < 700) requestAnimationFrame(look);
+          else done({ most, pieces: window.strokes.length, tail: window.fills.length });
+        };
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          window.strokes.length = 0;
+          window.fills.length = 0;
+          Object.assign(game.ball, values);
+          requestAnimationFrame(look);
+        }));
+      }), { values: ball, ...box });
+      if (calm) assert.deepEqual(result, { most: 0, pieces: 0, tail: 0 }, type);
+      else assert.ok(result.most > 10 && result.pieces > 0 && result.tail > 0, `${type}: ${JSON.stringify(result)}`);
+      if ((await state(page)).status === 'ready') await launch(page);
+    }
+    const left = Math.max(...await brightness(page, box));
+    assert.ok(left < 60, `the broken brick is gone, but something is ${left} bright`);
+  });
+}
+
+const ring = (page) => page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+
+visit('phones show no focus ring until a key is pressed', PHONE, async (page) => {
+  const focused = () => page.evaluate(() => document.activeElement.id);
+  assert.deepEqual([await focused(), await ring(page)], ['new-game', 'none']);
+  await page.keyboard.press('Tab');
+  assert.equal(await ring(page), 'solid');
+  await page.tap('#new-game');
+  await page.tap('#pause');
+  assert.deepEqual([await focused(), await ring(page)], ['resume', 'none']);
+});
+
+visit('computers show the focus ring for the keyboard', COMPUTER, async (page) => {
+  assert.equal(await ring(page), 'solid');
+  await page.keyboard.press('Tab');
+  assert.equal(await ring(page), 'solid');
+});
+
 // --- Layout ---
+
+// The lowest contrast of any text on the page, measured from its pixels: each
+// text's color against every pixel behind it, glow included.
+async function lowestContrast(page) {
+  const texts = await page.evaluate(() => {
+    const open = [...document.querySelectorAll('.screen')].find((one) => !one.hidden);
+    const roots = open ? [open] : ['#bar', '#stage'].map((id) => document.querySelector(id));
+    const found = [];
+    for (const root of roots) {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const node = walk.currentNode;
+        if (!node.data.trim() || !node.parentElement.checkVisibility()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const color = getComputedStyle(node.parentElement).color.match(/[\d.]+/g).map(Number);
+        for (const { x, y, width, height } of range.getClientRects()) {
+          if (width >= 1) found.push({ words: node.data, color, x, y, width, height }); // a line break has no width
+        }
+      }
+    }
+    return found;
+  });
+  const style = await page.addStyleTag({ content: '* { -webkit-text-fill-color: transparent !important; }' });
+  const picture = (await page.screenshot()).toString('base64');
+  await style.evaluate((element) => element.remove());
+  return page.evaluate(async ([source, list]) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const pen = canvas.getContext('2d', { willReadFrequently: true });
+    pen.drawImage(image, 0, 0);
+    const scale = image.width / innerWidth;
+    const light = ([r, g, b]) => {
+      const [lr, lg, lb] = [r, g, b].map((one) => (one / 255 <= 0.04045 ? one / 255 / 12.92 : ((one / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    };
+    let lowest = { ratio: 21 };
+    for (const { words, color, x, y, width, height } of list) {
+      const { data } = pen.getImageData(...[x, y, width, height].map((one) => Math.round(one * scale)));
+      const text = light(color);
+      for (let i = 0; i < data.length; i += 4) {
+        const back = light(data.subarray(i, i + 3));
+        const ratio = (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05);
+        if (ratio < lowest.ratio) lowest = { ratio, words };
+      }
+    }
+    return { ...lowest, count: list.length };
+  }, [picture, texts]);
+}
+
+async function checkContrast(page, where) {
+  const { ratio, words, count } = await lowestContrast(page);
+  assert.ok(count > 0, `${where}: no text found`);
+  const { width, height } = page.viewportSize();
+  console.log(`${width}x${height} ${where}: lowest contrast ${ratio.toFixed(1)} ("${words.split('\n')[0]}")`);
+  assert.ok(ratio >= 4.5, `${where}: "${words}" has contrast ${ratio.toFixed(2)}`);
+}
 
 // Measures everything visible in `selector`: whether it fits, overlaps or is too small.
 const measure = (page, selector) => page.evaluate((root) => {
@@ -711,6 +1100,7 @@ for (const [width, height] of SIZES) {
     await nextFrame(page);
     const { count, problems } = await measure(page, '#level, #pause, #score, #lives, #message');
     assert.deepEqual([count, problems], [5, []]);
+    await checkContrast(page, 'during play');
     const { stage, score, message, pause, level } = await page.evaluate(() => Object.fromEntries(
       ['stage', 'score', 'message', 'pause', 'level'].map((id) => [id, document.querySelector(`#${id}`).getBoundingClientRect().toJSON()]),
     ));
@@ -736,6 +1126,7 @@ for (const [width, height] of SIZES) {
       await waitForScreen(page, id);
       const { count, problems } = await measure(page, ['h1', 'p', 'button', '.volume span', 'input'].map((part) => `#${id} ${part}`).join());
       assert.deepEqual(problems, [], id);
+      await checkContrast(page, id);
       seen.push([id, count]);
     };
     // The fullest start screen has a game to continue.
@@ -746,6 +1137,7 @@ for (const [width, height] of SIZES) {
     await page.tap('#continue');
     const launch = () => page.touchscreen.tap(width / 2, height * 0.8);
     await page.tap('#pause');
+    await page.tap('#paused .mute'); // one option on, one off
     await check('paused');
     await page.tap('#resume');
     await launch();
