@@ -10,6 +10,7 @@ export const SETTINGS = {
     width: 72,
     height: 12,
     y: 440, // top edge; the space below is for the thumb
+    touchGain: 2, // pixels the paddle moves for each pixel the thumb moves
     keySpeed: 480,
     maxBounceAngle: 60, // degrees from straight up, at the paddle's ends
   },
@@ -26,4 +27,6 @@ export const SETTINGS = {
   },
   lives: 3,
   points: 10,
+  toughPoints: 20, // for a two-hit brick, given when it breaks
+  endDelay: 0.5, // seconds before a level's end screen, so the last hit is seen
 };

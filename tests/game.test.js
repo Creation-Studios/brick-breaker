@@ -8,7 +8,7 @@ import { aim, stepBall } from '../src/physics.js';
 
 const { field, paddle, ball: ballSettings } = SETTINGS;
 const RADIUS = ballSettings.radius;
-const newGame = (level = LEVELS[0], settings = SETTINGS) => createGame(level, settings);
+const newGame = (level = LEVELS[0], settings = SETTINGS) => createGame([level], settings); // a game of one level
 const types = (events) => events.map((event) => event.type);
 const angle = ({ vx, vy }) => (Math.atan2(vx, -vy) * 180) / Math.PI;
 
@@ -28,12 +28,14 @@ function randomFrom(seed) {
 }
 
 // Plays until `type` happens, and returns that event.
-function playUntil(game, type, limitSeconds = 20) {
-  for (let time = 0; time < limitSeconds; time += STEP) {
-    const event = game.advance(STEP).find((one) => one.type === type);
+const playUntil = (game, type) => playUntilAny(game, [type]);
+
+function playUntilAny(game, wanted) {
+  for (let time = 0; time < 20; time += STEP) {
+    const event = game.advance(STEP).find((one) => wanted.includes(one.type));
     if (event) return event;
   }
-  assert.fail(`no ${type} within ${limitSeconds} seconds`);
+  assert.fail(`no ${wanted} within 20 seconds`);
 }
 
 function loseBall(game) {
@@ -133,6 +135,8 @@ test('playing again resets lives, score, bricks and speed', () => {
   }
   assert.equal(game.status, 'gameover');
   game.press();
+  assert.equal(game.status, 'gameover', 'a press does not start a new game');
+  game.start();
   assert.equal(game.status, 'ready');
   assert.equal(game.lives, 3);
   assert.equal(game.score, 0);
@@ -140,13 +144,100 @@ test('playing again resets lives, score, bricks and speed', () => {
   assert.equal(game.speed, 300);
 });
 
-test('breaking the last brick clears the level', () => {
-  const game = newGame({ rows: ['1'] });
-  game.press();
+// Plays a level through, a little off center so the ball doesn't repeat itself.
+function clearLevel(game) {
   const events = [];
-  for (let i = 0; i < 2000 && game.status === 'playing'; i++) events.push(...game.advance(STEP));
-  assert.deepEqual(types(events).slice(-2), ['brick', 'cleared']);
+  for (let i = 0; i < 240 * 600 && game.active; i++) {
+    if (game.status === 'ready') game.press();
+    game.movePaddleTo(game.ball.x + 30 * Math.sin(i / 500));
+    events.push(...game.advance(STEP));
+  }
+  return events;
+}
+
+test('breaking the last brick clears the level, and the last level wins the game', () => {
+  const game = createGame([{ rows: ['1'] }, { rows: ['1'] }], SETTINGS);
+  assert.deepEqual(types(clearLevel(game)).slice(-2), ['brick', 'cleared']);
   assert.equal(game.status, 'cleared');
+  game.start({ level: 1, score: game.score, lives: 2 });
+  assert.deepEqual([game.status, game.level, game.score, game.lives], ['ready', 1, 10, 2]);
+  assert.deepEqual(types(clearLevel(game)).slice(-2), ['brick', 'cleared']);
+  assert.equal(game.status, 'win');
+});
+
+test('there are three different levels, and two-hit bricks start in level 2', () => {
+  assert.equal(LEVELS.length, 3);
+  assert.equal(new Set(LEVELS.map(({ rows }) => rows.join('/'))).size, 3);
+  assert.deepEqual(LEVELS.map(({ rows }) => rows.join('').includes('2')), [false, true, true]);
+});
+
+test('every level can be cleared, and its score matches its bricks', () => {
+  LEVELS.forEach(({ rows }, level) => {
+    const game = createGame(LEVELS, SETTINGS);
+    game.start({ level });
+    const events = clearLevel(game);
+    const count = (cell) => rows.join('').split(cell).length - 1;
+    assert.equal(game.status, level === 2 ? 'win' : 'cleared', `level ${level + 1}`);
+    assert.equal(game.score, 10 * count('1') + 20 * count('2'));
+    assert.equal(types(events).filter((type) => type === 'crack').length, count('2'));
+  });
+});
+
+test('a level added to the list is played after the others', () => {
+  const game = createGame([...LEVELS, { rows: ['1.1'] }], SETTINGS);
+  game.start({ level: 2 });
+  clearLevel(game);
+  assert.equal(game.status, 'cleared');
+  game.start({ level: 3 });
+  assert.equal(game.bricks.length, 2);
+  clearLevel(game);
+  assert.equal(game.status, 'win');
+});
+
+test('a two-hit brick cracks on the first hit and breaks on the second', () => {
+  const game = newGame({ rows: ['2.1'] });
+  const [brick] = game.bricks;
+  const hitIt = () => {
+    Object.assign(game.ball, { x: brick.x + brick.width / 2, y: brick.y + 40, vx: 0, vy: -300 });
+    return playUntilAny(game, ['crack', 'brick']);
+  };
+  game.press();
+  game.streak = 3;
+  assert.deepEqual([brick.tough, brick.cracked, game.bricks[1].tough], [true, false, false]);
+
+  const first = hitIt();
+  assert.deepEqual([first.type, first.brick, first.streak], ['crack', brick, 3]);
+  assert.deepEqual([brick.cracked, game.bricks.length, game.score, game.streak], [true, 2, 0, 3]);
+  assert.ok(game.ball.vy > 0, 'the ball turns back');
+
+  const second = hitIt();
+  assert.deepEqual([second.type, second.brick, second.streak], ['brick', brick, 4]);
+  assert.deepEqual([game.bricks.length, game.score], [1, SETTINGS.toughPoints]);
+});
+
+test('pause freezes the ball and paddle, and resume carries on from there', () => {
+  const game = newGame();
+  game.press();
+  game.advance(0.1);
+  const before = JSON.stringify([game.ball, game.paddle, game.drawnBall()]);
+  game.pause();
+  assert.equal(game.active, false);
+  game.movePaddleTo(50);
+  game.press();
+  assert.deepEqual(game.advance(5), []);
+  assert.equal(JSON.stringify([game.ball, game.paddle, game.drawnBall()]), before);
+  game.resume();
+  assert.equal(JSON.stringify([game.ball, game.paddle, game.drawnBall()]), before);
+  game.advance(STEP);
+  assert.notEqual(JSON.stringify([game.ball, game.paddle, game.drawnBall()]), before);
+});
+
+test('a press while paused never launches the waiting ball', () => {
+  const game = newGame();
+  game.pause();
+  game.press();
+  game.resume();
+  assert.equal(game.status, 'ready');
 });
 
 test('speed rises from 300 to 390 within the level and never goes past it', () => {
@@ -161,7 +252,9 @@ test('speed rises from 300 to 390 within the level and never goes past it', () =
     }
     highest = Math.max(highest, Math.hypot(game.ball.vx, game.ball.vy));
   }
-  assert.equal(game.status, 'cleared');
+  assert.equal(game.status, 'win');
+  game.start();
+  assert.equal(game.speed, 300, 'back to the start speed for the next level');
   assert.ok(speeds.every((speed, i) => i === 0 || speed >= speeds[i - 1] - 1e-9));
   assert.ok(speeds[0] > 300);
   near(speeds.at(-2), 390, 1e-6);
@@ -204,6 +297,53 @@ test('a fast swipe across the ball still catches it', () => {
   assert.ok(game.ball.vy < 0);
 });
 
+test('1,000 wall-to-wall sweeps in 0.1 seconds: any touch beside the ball bounces it', () => {
+  const random = randomFrom(15);
+  const left = paddle.width / 2;
+  const right = field.width - left;
+  const reach = left + RADIUS;
+  let touched = 0;
+  let untouched = 0;
+  for (let run = 0; run < 1000; run++) {
+    const rate = [60, 120][run % 2];
+    const [from, to] = random() < 0.5 ? [left, right] : [right, left];
+    // Falls at up to 60 degrees, clear of the walls, and arrives during the sweep.
+    const slant = ((random() * 120 - 60) * Math.PI) / 180;
+    const vx = 390 * Math.sin(slant);
+    const vy = 390 * Math.cos(slant);
+    const wait = random() * 0.1;
+    const x = 60 + random() * (field.width - 120) - (vx * wait) / 2;
+    const y = paddle.y - vy * wait;
+    const paddleAt = (time) => from + (to - from) * Math.min(1, time / 0.1);
+
+    // Worked out separately from the game: does the paddle meet the falling
+    // ball while the ball's middle is level with it? Both move in straight lines.
+    let meets = false;
+    for (let level = 0; level <= 2000; level++) {
+      const ballY = paddle.y + (paddle.height * level) / 2000;
+      const time = (ballY - y) / vy;
+      if (Math.abs(x + vx * time - paddleAt(time)) < reach - 0.01) meets = true;
+    }
+
+    const game = newGame();
+    game.movePaddleTo(from);
+    game.press();
+    Object.assign(game.ball, { x, y, vx, vy });
+    let bounced = false;
+    for (let frame = 1; frame <= rate && game.status === 'playing' && !bounced; frame++) {
+      game.movePaddleTo(paddleAt(frame / rate));
+      bounced = types(game.advance(1 / rate)).includes('paddle');
+    }
+    if (meets) {
+      touched += 1;
+      assert.ok(bounced && game.ball.vy < 0, `run ${run}: the paddle went through the ball at ${x}, ${y}`);
+    } else {
+      untouched += 1;
+    }
+  }
+  assert.ok(touched > 300 && untouched > 50, `${touched} touched, ${untouched} not`);
+});
+
 test('the ball takes the same time to fall at any frame rate', () => {
   const fallTime = (framesPerSecond) => {
     const game = newGame({ rows: ['1'] });
@@ -243,9 +383,9 @@ test('10,000 launches at top speed: nothing passed through, no endless loops', (
   let longestWait = 0;
 
   for (let run = 0; run < 10000; run++) {
-    const game = newGame(LEVELS[0], top);
+    const game = newGame(LEVELS[run % LEVELS.length], top);
     // Half the runs start with random bricks missing, for tight tunnels and corners.
-    if (run % 2) {
+    if (random() < 0.5) {
       const keep = random();
       const kept = game.bricks.filter(() => random() < keep);
       if (kept.length) game.bricks.splice(0, game.bricks.length, ...kept);
@@ -284,8 +424,9 @@ test('10,000 launches at top speed: nothing passed through, no endless loops', (
 
       sinceProgress += STEP;
       const names = types(events);
-      if (names.includes('brick') || names.includes('paddle')) {
-        bricksHit += names.includes('brick');
+      const brickHit = names.includes('brick') || names.includes('crack');
+      if (brickHit || names.includes('paddle')) {
+        bricksHit += brickHit;
         paddleHits += names.includes('paddle');
         sinceProgress = 0;
       }

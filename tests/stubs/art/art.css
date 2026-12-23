@@ -1,0 +1,6 @@
+/* Stands in for art/art.css in the browser tests. */
+body, .screen { background: #10141d; color: #fff; font-family: system-ui, sans-serif; }
+#hud { font-size: 18px; font-weight: 600; }
+.screen h1 { font-size: 32px; }
+.button { padding: 0 16px; border: 2px solid #fff; border-radius: 22px; background: #1d2230; color: #fff; font: inherit; }
+.button[aria-pressed="true"] { background: #fff; color: #10141d; }

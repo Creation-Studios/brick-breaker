@@ -1,5 +1,5 @@
-// Touch, mouse and keyboard. Returns a function to call once per frame,
-// which moves the paddle for held arrow keys.
+// Touch, mouse and keyboard during play. While a screen is open the game isn't
+// active, and nothing here moves the paddle or launches the ball.
 const TAP_DISTANCE = 10; // pixels a thumb can wander and still count as a tap
 
 export function listen(game, stage) {
@@ -15,7 +15,7 @@ export function listen(game, stage) {
   }
 
   addEventListener('pointerdown', (event) => {
-    if (onButton(event)) return;
+    if (onButton(event) || !game.active) return;
     if (event.pointerType === 'mouse') {
       if (event.button !== 0) return;
       followMouse(event);
@@ -39,7 +39,9 @@ export function listen(game, stage) {
     }
     const touch = touches.get(event.pointerId);
     if (!touch) return;
-    if (event.pointerId === leader) game.movePaddleBy((event.clientX - touch.x) * unitsPerPixel());
+    // The paddle travels farther than the thumb, so the thumb has less to do.
+    const distance = (event.clientX - touch.x) * game.settings.paddle.touchGain;
+    if (event.pointerId === leader) game.movePaddleBy(distance * unitsPerPixel());
     touch.x = event.clientX;
     if (Math.hypot(event.clientX - touch.startX, event.clientY - touch.startY) > TAP_DISTANCE) touch.dragged = true;
   });
@@ -49,8 +51,8 @@ export function listen(game, stage) {
     if (!touch) return;
     touches.delete(event.pointerId);
     if (event.pointerId === leader) leader = [...touches.keys()].pop() ?? null;
-    // Lifting a thumb that was already resting there when the ball was lost,
-    // or when the game ended, isn't a tap.
+    // Lifting a thumb that was already resting there when the ball was lost
+    // isn't a tap.
     if (event.type === 'pointerup' && !touch.dragged && touch.status === game.status) game.press();
   }
   addEventListener('pointerup', release);
@@ -78,8 +80,17 @@ export function listen(game, stage) {
     document.addEventListener(type, block, { passive: false });
   }
 
-  return function moveWithKeys(seconds) {
-    const direction = heldKeys.has('ArrowRight') - heldKeys.has('ArrowLeft');
-    if (direction) game.movePaddleBy(direction * game.settings.paddle.keySpeed * seconds);
+  return {
+    // Call once per frame: moves the paddle for held arrow keys.
+    moveWithKeys(seconds) {
+      const direction = heldKeys.has('ArrowRight') - heldKeys.has('ArrowLeft');
+      if (direction) game.movePaddleBy(direction * game.settings.paddle.keySpeed * seconds);
+    },
+    // Forgets every finger and key that is down. Call when a screen opens.
+    letGo() {
+      touches.clear();
+      heldKeys.clear();
+      leader = null;
+    },
   };
 }

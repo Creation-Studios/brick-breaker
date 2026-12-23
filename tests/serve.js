@@ -5,18 +5,21 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TESTS = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(TESTS, '..');
 const BASE = '/brick-breaker/';
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
 
-export async function serve(port = 0) {
+// With stubs, art/ and audio/ come from tests/stubs/ instead of the game.
+export async function serve(port = 0, { stubs = false } = {}) {
   const server = createServer(async (request, response) => {
     try {
       const { pathname } = new URL(request.url, 'http://localhost');
       if (!pathname.startsWith(BASE)) throw new Error('outside the game');
       const name = decodeURIComponent(pathname.slice(BASE.length)) || 'index.html';
-      const file = path.join(ROOT, name);
-      if (!file.startsWith(ROOT + path.sep)) throw new Error('outside the game');
+      const root = stubs && /^(art|audio)\//.test(name) ? path.join(TESTS, 'stubs') : ROOT;
+      const file = path.join(root, name);
+      if (!file.startsWith(root + path.sep)) throw new Error('outside the game');
       const body = await readFile(file);
       response.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' });
       response.end(body);

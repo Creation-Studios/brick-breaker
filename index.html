@@ -6,13 +6,62 @@
   <title>Brick Breaker</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="art/art.css">
 </head>
 <body>
+  <!-- The words come from data/text.js. -->
+  <div id="bar">
+    <span id="level"></span>
+    <button type="button" class="button" id="pause"></button>
+  </div>
+
   <main id="stage">
     <canvas aria-label="Brick Breaker playfield" role="img"></canvas>
     <div id="hud"><span id="score"></span><span id="lives"></span></div>
     <p id="message" role="status"></p>
   </main>
+
+  <section class="screen" id="start" hidden>
+    <h1></h1>
+    <p class="how-to"></p>
+    <p class="best"></p>
+    <div class="actions">
+      <button type="button" class="button" id="continue"></button>
+      <button type="button" class="button" id="new-game"></button>
+    </div>
+    <div class="options"></div>
+  </section>
+
+  <section class="screen" id="paused" hidden>
+    <h1></h1>
+    <div class="actions"><button type="button" class="button" id="resume"></button></div>
+    <div class="options"></div>
+  </section>
+
+  <section class="screen" id="cleared" hidden>
+    <h1></h1>
+    <p class="result"></p>
+    <div class="actions"><button type="button" class="button" id="next-level"></button></div>
+  </section>
+
+  <section class="screen" id="gameover" hidden>
+    <h1></h1>
+    <p class="result"></p>
+    <div class="actions"><button type="button" class="button again"></button></div>
+  </section>
+
+  <section class="screen" id="win" hidden>
+    <h1></h1>
+    <p class="result"></p>
+    <div class="actions"><button type="button" class="button again"></button></div>
+  </section>
+
+  <template id="options">
+    <button type="button" class="button mute" aria-pressed="false"></button>
+    <button type="button" class="button motion" aria-pressed="false"></button>
+    <label class="volume"><span></span> <input type="range" min="0" max="100" step="5"></label>
+  </template>
+
   <script type="module" src="src/main.js"></script>
 </body>
 </html>

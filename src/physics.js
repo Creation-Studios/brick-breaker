@@ -14,10 +14,12 @@ export function buildBricks(level, { field, bricks }) {
     if (cells.length !== columns) throw new Error(`Level row ${row + 1} has the wrong length`);
     [...cells].forEach((cell, column) => {
       if (cell === '.') return;
-      if (cell !== '1') throw new Error(`Unknown brick "${cell}" in level row ${row + 1}`);
+      if (cell !== '1' && cell !== '2') throw new Error(`Unknown brick "${cell}" in level row ${row + 1}`);
       list.push({
         row,
         column,
+        tough: cell === '2',
+        cracked: false,
         x: bricks.gap + column * (width + bricks.gap),
         y: bricks.top + row * (bricks.height + bricks.gap),
         width,
@@ -103,11 +105,28 @@ function hitWall(ball, radius, field) {
   return hit;
 }
 
+// Whether the paddle's end met the ball at any moment of the step while the
+// ball's middle was level with the paddle. A fast paddle covers more ground in
+// a step than the ball does, so looking only at the end of the step can miss it.
+function metBeside(ball, before, radius, paddleX, paddleBefore, paddle) {
+  const fall = ball.y - before.y;
+  const bottom = paddle.y + paddle.height;
+  if (fall <= 0 || ball.y < paddle.y || before.y > bottom) return false;
+  const gapAt = (y) => {
+    const part = Math.max(0, Math.min(1, (y - before.y) / fall));
+    return before.x + (ball.x - before.x) * part - (paddleBefore + (paddleX - paddleBefore) * part);
+  };
+  const first = gapAt(paddle.y);
+  const last = gapAt(bottom);
+  return first * last < 0 || Math.min(Math.abs(first), Math.abs(last)) < paddle.width / 2 + radius;
+}
+
 // The ball is saved by any touch until its middle drops below the paddle.
-function hitPaddle(ball, radius, paddleX, paddle) {
-  if (ball.vy <= 0 || ball.y > paddle.y + paddle.height) return false;
+function hitPaddle(ball, before, radius, paddleX, paddleBefore, paddle) {
+  if (ball.vy <= 0) return false;
   const box = { x: paddleX - paddle.width / 2, y: paddle.y, width: paddle.width, height: paddle.height };
-  if (!touches(ball, radius, box)) return false;
+  const touching = ball.y <= paddle.y + paddle.height && touches(ball, radius, box);
+  if (!touching && !metBeside(ball, before, radius, paddleX, paddleBefore, paddle)) return false;
   const offset = (ball.x - paddleX) / (paddle.width / 2 + radius);
   const degrees = Math.max(-1, Math.min(1, offset)) * paddle.maxBounceAngle;
   aim(ball, degrees, Math.hypot(ball.vx, ball.vy));
@@ -115,8 +134,10 @@ function hitPaddle(ball, radius, paddleX, paddle) {
 }
 
 // Moves the ball by one small step and returns what it hit: an object with
-// `brick` (the brick, or null), `wall`, `paddle` and `lost`.
-export function stepBall(ball, seconds, paddleX, bricks, { field, paddle, ball: { radius } }) {
+// `brick` (the brick, or null), `wall`, `paddle` and `lost`. The paddle slides
+// from paddleBefore to paddleX during the step.
+export function stepBall(ball, seconds, paddleX, bricks, { field, paddle, ball: { radius } }, paddleBefore = paddleX) {
+  const before = { x: ball.x, y: ball.y };
   ball.x += ball.vx * seconds;
   ball.y += ball.vy * seconds;
   const wall = hitWall(ball, radius, field);
@@ -124,7 +145,7 @@ export function stepBall(ball, seconds, paddleX, bricks, { field, paddle, ball: 
   return {
     wall,
     brick,
-    paddle: hitPaddle(ball, radius, paddleX, paddle),
+    paddle: hitPaddle(ball, before, radius, paddleX, paddleBefore, paddle),
     lost: ball.y - radius > field.height,
   };
 }
