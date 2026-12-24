@@ -6,6 +6,7 @@ export const TEXT = {
   lives: (count) => `Lives ${count}`,
   level: (number) => `Level ${number}`,
   pause: 'Pause',
+  games: { label: '← Games', spoken: 'Back to games' }, // screen readers say `spoken`
   launch: { touch: 'Tap to launch', computer: 'Click or press Space' },
 
   start: {

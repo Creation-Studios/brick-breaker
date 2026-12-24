@@ -11,6 +11,7 @@ const browserType = playwright[process.env.BROWSER || 'chromium'];
 const PHONE = { viewport: { width: 390, height: 664 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
 const COMPUTER = { viewport: { width: 1920, height: 1080 } };
 const KEY = 'brick-breaker';
+const HUB = 'https://creation-studios.github.io/'; // where the Games button goes
 
 let browser;
 let stubSite;
@@ -28,17 +29,21 @@ after(async () => {
 
 // Opens the game on its start screen, runs the test, and fails on any page
 // error or outside request. Tests that read the stubs' records set `stubs`.
-function visit(name, options, run, { stubs = false } = {}) {
+// Tests that leave for the hub set `hub`: that one address is then allowed, and
+// answered here, so nothing reaches the live site.
+function visit(name, options, run, { stubs = false, hub = false } = {}) {
   test(name, async () => {
     const site = stubs ? stubSite : realSite;
     const context = await browser.newContext(options);
     try {
+      if (hub) await context.route(HUB, answerHub);
       const problems = [];
       context.on('page', (page) => {
         page.on('pageerror', (error) => problems.push(error.message));
         page.on('console', (entry) => { if (entry.type() === 'error') problems.push(entry.text()); });
         page.on('request', (request) => {
           const url = request.url();
+          if (hub && url === HUB) return;
           if (!url.startsWith(site.url) && !url.startsWith('data:')) problems.push(`outside request: ${url}`);
         });
       });
@@ -55,6 +60,8 @@ function visit(name, options, run, { stubs = false } = {}) {
     }
   });
 }
+
+const answerHub = (route) => route.fulfill({ contentType: 'text/html', body: '<link rel="icon" href="data:,"><h1>Hub</h1>' });
 
 // The same, with Start already pressed.
 function play(name, options, run, more) {
@@ -590,6 +597,204 @@ for (const [how, block] of [
   });
 }
 
+// --- Leaving for the games hub ---
+
+const save = (page, value) => page.evaluate(([key, data]) => localStorage.setItem(key, JSON.stringify(data)), [KEY, value]);
+const startBall = (page) => page.evaluate(() => window.brickBreaker.press());
+
+async function tabTo(page, selector) {
+  for (let i = 0; i < 12; i++) {
+    if (await page.evaluate((one) => document.activeElement.matches(one), selector)) return;
+    await page.keyboard.press('Tab');
+  }
+  assert.fail(`Tab never reached ${selector}`);
+}
+
+// Every state the player can leave from. Each starts from the start screen.
+const begin = (page) => page.evaluate(() => document.querySelector('#new-game').click());
+const LEAVE_FROM = {
+  'the start screen': async () => {},
+  'the ball waiting': begin,
+  'the ball moving': async (page) => {
+    await begin(page);
+    await startBall(page);
+  },
+  'the moment after a level ends': async (page) => {
+    await begin(page);
+    await page.evaluate(() => { window.brickBreaker.settings.endDelay = 60; }); // half a second is too short to be sure of
+    await startBall(page);
+    await breakLastBrick(page);
+    await page.waitForFunction(() => window.brickBreaker.status === 'cleared');
+    assert.equal(await openScreen(page), '');
+  },
+  'the paused screen': async (page) => {
+    await begin(page);
+    await page.keyboard.press('KeyP');
+    await waitForScreen(page, 'paused');
+  },
+  'the level cleared screen': async (page) => {
+    await begin(page);
+    await startBall(page);
+    await breakLastBrick(page);
+    await waitForScreen(page, 'cleared');
+  },
+  'the game over screen': async (page) => {
+    await begin(page);
+    await page.evaluate(() => { window.brickBreaker.lives = 1; });
+    await startBall(page);
+    await dropBall(page);
+    await waitForScreen(page, 'gameover');
+  },
+  'the you win screen': async (page) => {
+    await save(page, { run: { level: 2, score: 0, lives: 3 } });
+    await page.reload();
+    await page.waitForSelector('#continue', { state: 'visible' });
+    await page.evaluate(() => document.querySelector('#continue').click());
+    await startBall(page);
+    await breakLastBrick(page);
+    await waitForScreen(page, 'win');
+  },
+};
+for (const [how, options, use] of [
+  ['touch', PHONE, (page) => page.tap('#games')],
+  ['mouse', COMPUTER, (page) => page.click('#games')],
+  ['Enter', COMPUTER, async (page) => { await tabTo(page, '#games'); await page.keyboard.press('Enter'); }],
+  ['Space', COMPUTER, async (page) => { await tabTo(page, '#games'); await page.keyboard.press('Space'); }],
+]) {
+  for (const [where, reach] of Object.entries(LEAVE_FROM)) {
+    visit(`Games opens the hub in the same tab, by ${how} from ${where}`, options, async (page) => {
+      page.on('dialog', () => assert.fail('it asked a question'));
+      await reach(page);
+      await use(page);
+      await page.waitForURL(HUB);
+      assert.equal(await page.textContent('h1'), 'Hub');
+      assert.equal(page.context().pages().length, 1, 'no new tab');
+    }, { hub: true });
+  }
+}
+
+visit('the Games button is named for screen readers, and Tab shows its focus ring', COMPUTER, async (page) => {
+  assert.equal(await page.getByRole('button', { name: 'Back to games', exact: true }).getAttribute('id'), 'games');
+  assert.equal(await page.textContent('#games'), '← Games');
+  await tabTo(page, '#games');
+  assert.equal(await ring(page), 'solid');
+});
+
+for (const level of [1, 2]) {
+  visit(`leaving during level ${level + 1} and coming back continues that level as it began`, PHONE, async (page) => {
+    const run = { level, score: 350, lives: 2 };
+    const options = { muted: true, volume: 35, reducedMotion: true };
+    await save(page, { best: 700, run, ...options });
+    await page.reload();
+    await page.tap('#continue');
+    await launch(page);
+    await dropBall(page);
+    await page.waitForFunction(() => window.brickBreaker.lives === 1);
+    await launch(page);
+    await page.tap('#games');
+    await page.waitForURL(HUB);
+    await page.goBack();
+    // A browser may keep the page as it was, paused, or load it again.
+    await page.waitForFunction(() => window.brickBreaker?.paused);
+    const back = await state(page);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await state(page), back, 'nothing moves');
+    assert.match(await openScreen(page), /^(start|paused)$/);
+    assert.deepEqual(await saved(page), { best: 700, run, ...options });
+
+    await page.reload();
+    assert.equal(await page.textContent('#continue'), `Continue level ${level + 1}`);
+    await page.tap('#continue');
+    const now = await state(page);
+    assert.deepEqual([now.level, now.score, now.lives, now.status], [level, 350, 2, 'ready']);
+  }, { hub: true });
+}
+
+play('leaving during level 1 keeps the best score and offers no Continue', PHONE, async (page, open) => {
+  await launch(page);
+  await page.waitForFunction(() => window.brickBreaker.score > 0);
+  await page.tap('#games');
+  await page.waitForURL(HUB);
+  page = await open();
+  const { best } = await saved(page);
+  assert.ok(best > 0);
+  assert.equal(await page.textContent('#start .best'), `Best ${best}`);
+  assert.equal(await page.isVisible('#continue'), false);
+}, { hub: true });
+
+visit('while the hub loads slowly, the ball stays stopped, even with Enter held down', COMPUTER, async (page) => {
+  let answer;
+  const slow = new Promise((resolve) => { answer = resolve; });
+  // Requests the browser has since given up on can't be answered.
+  await page.route(HUB, async (route) => { await slow; await answerHub(route).catch(() => {}); });
+  const run = { level: 1, score: 350, lives: 1 };
+  await save(page, { best: 700, run });
+  await page.reload();
+  await page.click('#continue');
+  await startBall(page);
+  await dropBall(page); // the last life, about to be lost
+  await page.evaluate(() => { window.brickBreaker.ball.y = 300; });
+  await tabTo(page, '#games');
+  // Playwright can't look at a page that is on its way to another, so the page
+  // keeps its own record from the press until it closes.
+  await page.evaluate(() => {
+    const seen = [];
+    document.querySelector('#games').addEventListener('click', () => {
+      if (seen.length) return;
+      const look = () => {
+        const { paused, status, ball } = window.brickBreaker;
+        seen.push(JSON.stringify([paused, status, ball.x, ball.y, document.activeElement.id]));
+      };
+      look();
+      setInterval(look, 10);
+    });
+    addEventListener('pagehide', () => sessionStorage.setItem('seen', JSON.stringify(seen)));
+  });
+  for (let i = 0; i < 10; i++) {
+    await page.keyboard.down('Enter'); // the first press, then the key repeating
+    await page.waitForTimeout(50);
+  }
+  await page.keyboard.up('Enter');
+  answer();
+  await page.waitForURL(HUB);
+  await page.goBack();
+  await page.waitForFunction(() => window.brickBreaker?.paused);
+  const seen = await page.evaluate(() => JSON.parse(sessionStorage.getItem('seen')));
+  assert.ok(seen.length > 20, `only ${seen.length} looks`);
+  assert.equal(new Set(seen).size, 1, 'nothing changed while the hub loaded');
+  const [paused, status, , , focused] = JSON.parse(seen[0]);
+  assert.deepEqual([paused, status, focused], [true, 'playing', 'games']);
+  assert.deepEqual((await saved(page)).run, run);
+  assert.equal(await page.isVisible('#continue'), true);
+}, { hub: true });
+
+// These don't set `hub`, so opening it would fail them.
+chromiumOnly('touching Games never launches the ball, and a drag that ends on it stays in the game', PHONE, async (page) => {
+  const touch = await touchscreen(page);
+  const { x, y, width, height } = await page.locator('#games').boundingBox();
+  const middle = { x: x + width / 2, y: y + height / 2 };
+  await touch('touchStart', [middle]);
+  await touch('touchCancel', []);
+  assert.equal((await state(page)).status, 'ready');
+
+  await touch('touchStart', [{ x: 200, y: 300 }]);
+  for (const part of [0.5, 1]) await touch('touchMove', [{ x: 200 + (middle.x - 200) * part, y: 300 + (middle.y - 300) * part }]);
+  await touch('touchEnd', []);
+  await page.waitForTimeout(300);
+  assert.deepEqual([(await state(page)).status, await openScreen(page)], ['ready', '']);
+  assert.ok((await state(page)).paddleX < 180, 'the drag moved the paddle');
+});
+
+play('a mouse drag that ends on Games stays in the game', COMPUTER, async (page) => {
+  const { x, y, width, height } = await page.locator('#games').boundingBox();
+  await page.mouse.move(960, 700);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2, y + height / 2, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.deepEqual([(await state(page)).paused, await openScreen(page)], [false, '']);
+});
+
 // --- Sound, art and options ---
 
 const named = (page, name) => page.evaluate((one) => window.calls.log.filter((call) => call.name === one), name);
@@ -1017,7 +1222,7 @@ visit('computers show the focus ring for the keyboard', COMPUTER, async (page) =
 async function lowestContrast(page) {
   const texts = await page.evaluate(() => {
     const open = [...document.querySelectorAll('.screen')].find((one) => !one.hidden);
-    const roots = open ? [open] : ['#bar', '#stage'].map((id) => document.querySelector(id));
+    const roots = open ? [open, document.querySelector('#games')] : ['#bar', '#stage'].map((id) => document.querySelector(id));
     const found = [];
     for (const root of roots) {
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -1094,21 +1299,61 @@ const measure = (page, selector) => page.evaluate((root) => {
   return { count: boxes.length, problems };
 }, selector);
 
-const SIZES = [[320, 568], [390, 664], [390, 844], [844, 390], [1920, 1080]];
+// The Games button: on one line, clear of the playfield and of the title, and
+// where it was on the last screen. Also with a 10% wider label, for other fonts.
+async function checkGames(page, where, last) {
+  const look = (wider) => page.evaluate((wide) => {
+    const button = document.querySelector('#games');
+    const words = document.createRange();
+    words.selectNodeContents(button);
+    if (wide) button.style.letterSpacing = `${parseFloat(getComputedStyle(button).letterSpacing) + (words.getBoundingClientRect().width * 0.1) / button.textContent.length}px`;
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    const lines = words.getClientRects().length;
+    button.style.letterSpacing = '';
+    const gap = (element, ring) => {
+      const box = element.getBoundingClientRect();
+      return Math.hypot(Math.max(0, box.left - ring - right, left - box.right - ring), Math.max(0, box.top - ring - bottom, top - box.bottom - ring));
+    };
+    const title = [...document.querySelectorAll('.screen h1')].find((one) => one.checkVisibility());
+    return {
+      place: [left, top, right, bottom],
+      lines,
+      fits: left >= 0 && top >= 0 && right <= innerWidth,
+      sideways: innerWidth >= innerHeight && innerHeight <= 480,
+      toStage: gap(document.querySelector('#stage'), 0),
+      toTitle: title ? gap(title, 2) : Infinity, // its outer ring is 2px wide
+    };
+  }, wider);
+  const usual = await look(false);
+  for (const now of [usual, await look(true)]) {
+    const [toStage, toTitle] = now.sideways ? [8, 8] : [1, 6]; // upright, 8px from the title without its ring
+    const good = now.lines === 1 && now.fits && now.toStage >= toStage - 0.1 && now.toTitle >= toTitle - 0.1;
+    assert.ok(good, `Games, ${where}: ${JSON.stringify(now)}`);
+  }
+  if (last) assert.deepEqual(usual.place, last, `Games moved, ${where}`);
+  return usual.place;
+}
+
+// The second row is close to iPhone screens with the browser's bars showing.
+const SIZES = [
+  [320, 568], [390, 664], [390, 844], [844, 390], [1920, 1080],
+  [375, 553], [393, 659], [430, 739], [667, 331], [734, 343], [844, 340],
+];
 for (const [width, height] of SIZES) {
   play(`everything fits during play at ${width}x${height}`, { ...PHONE, viewport: { width, height } }, async (page) => {
     await nextFrame(page);
-    const { count, problems } = await measure(page, '#level, #pause, #score, #lives, #message');
-    assert.deepEqual([count, problems], [5, []]);
+    const { count, problems } = await measure(page, '#games, #level, #pause, #score, #lives, #message');
+    assert.deepEqual([count, problems], [6, []]);
+    await checkGames(page, 'during play');
     await checkContrast(page, 'during play');
-    const { stage, score, message, pause, level } = await page.evaluate(() => Object.fromEntries(
-      ['stage', 'score', 'message', 'pause', 'level'].map((id) => [id, document.querySelector(`#${id}`).getBoundingClientRect().toJSON()]),
+    const { stage, score, message, games, pause, level } = await page.evaluate(() => Object.fromEntries(
+      ['stage', 'score', 'message', 'games', 'pause', 'level'].map((id) => [id, document.querySelector(`#${id}`).getBoundingClientRect().toJSON()]),
     ));
     const scale = stage.width / 360;
     const slack = 0.51;
     assert.ok(stage.left >= -slack && stage.top >= -slack && stage.right <= width + slack && stage.bottom <= height + slack, JSON.stringify(stage));
     assert.ok(Math.abs(stage.height / stage.width - 1.5) < 0.01);
-    for (const box of [pause, level]) {
+    for (const box of [games, pause, level]) {
       const outside = box.bottom <= stage.top + slack || box.right <= stage.left + slack || box.left >= stage.right - slack;
       assert.ok(outside, `on the playfield: ${JSON.stringify(box)}`);
     }
@@ -1122,10 +1367,12 @@ for (const [width, height] of SIZES) {
 
   visit(`all five screens fit at ${width}x${height}`, { ...PHONE, viewport: { width, height } }, async (page, open) => {
     const seen = [];
+    let place;
     const check = async (id) => {
       await waitForScreen(page, id);
-      const { count, problems } = await measure(page, ['h1', 'p', 'button', '.volume span', 'input'].map((part) => `#${id} ${part}`).join());
+      const { count, problems } = await measure(page, ['#games', ...['h1', 'p', 'button', '.volume span', 'input'].map((part) => `#${id} ${part}`)].join());
       assert.deepEqual(problems, [], id);
+      place = await checkGames(page, id, place);
       await checkContrast(page, id);
       seen.push([id, count]);
     };
@@ -1135,6 +1382,7 @@ for (const [width, height] of SIZES) {
     page = await open();
     await check('start');
     await page.tap('#continue');
+    await checkGames(page, 'during play', place);
     const launch = () => page.touchscreen.tap(width / 2, height * 0.8);
     await page.tap('#pause');
     await page.tap('#paused .mute'); // one option on, one off
@@ -1152,7 +1400,7 @@ for (const [width, height] of SIZES) {
     await launch();
     await dropBall(page);
     await check('gameover');
-    assert.deepEqual(seen, [['start', 9], ['paused', 6], ['cleared', 3], ['win', 3], ['gameover', 3]]);
+    assert.deepEqual(seen, [['start', 10], ['paused', 7], ['cleared', 4], ['win', 4], ['gameover', 4]]);
   });
 }
 

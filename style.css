@@ -69,6 +69,25 @@ body {
   #stage { width: min(100vw - 2 * var(--side), var(--screen-height) * 360 / 540); }
 }
 
+/* Above the screens, so it works on all of them. The id outranks .button in art.css. */
+#games {
+  position: relative;
+  z-index: 2;
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+
+/* Beside the playfield, a wider label grows away from it. */
+@media (min-aspect-ratio: 1/1) {
+  #games { align-self: flex-end; }
+}
+
+/* On a sideways phone the titles reach this high, so the button moves left of
+   them, by as much of 32px as there is room for beside the bar. */
+@media (min-aspect-ratio: 1/1) and (max-height: 480px) {
+  #games { margin-right: clamp(0px, 50vw - var(--screen-height) / 3 - var(--side), 32px); }
+}
+
 canvas {
   display: block;
   width: 100%;
@@ -109,8 +128,26 @@ canvas {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  --gap: 18px;
+  gap: var(--gap);
   text-align: center;
+}
+
+/* The start screen is centered, but on a small upright phone that would put its
+   title under the Games button. So the space above it takes what it needs first,
+   enough to leave 8px between them, and the space below gets the rest. */
+@media not all and (min-aspect-ratio: 1/1) {
+  #start { --space: calc(var(--bar) + 6px - 12px); } /* less the screen's padding */
+  #start::before, #start::after { content: ""; }
+  #start::before {
+    flex: 0 1 var(--space);
+    margin-bottom: calc(-1 * var(--gap));
+  }
+  #start::after {
+    flex: 1 1 0;
+    max-height: var(--space);
+    margin-top: calc(-1 * var(--gap));
+  }
 }
 
 .screen h1, .screen p {
@@ -150,6 +187,6 @@ canvas {
 
 /* A sideways phone has little height, so the options share one line. */
 @media (max-height: 480px) {
-  .screen { gap: 10px; }
+  .screen { --gap: 10px; }
   .options { max-width: none; }
 }

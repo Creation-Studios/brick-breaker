@@ -6,6 +6,9 @@ import { addOptions } from './options.js';
 import { loadSave, store } from './save.js';
 import { createScreens } from './screens.js';
 
+// The page where players choose a game. The Games button opens it.
+const GAMES_HUB = 'https://creation-studios.github.io/';
+
 // art and sound are described in art/art.js and audio/audio.js. Each event goes
 // to both just before its frame is drawn, so an effect and its sound start together.
 export function startGame({ levels, settings, text, art, sound }) {
@@ -18,6 +21,9 @@ export function startGame({ levels, settings, text, art, sound }) {
   const messageText = document.querySelector('#message');
   const pauseButton = document.querySelector('#pause');
   pauseButton.textContent = text.pause;
+  const gamesButton = document.querySelector('#games');
+  gamesButton.textContent = text.games.label;
+  gamesButton.setAttribute('aria-label', text.games.spoken);
 
   const save = loadSave(levels, settings);
   const game = createGame(levels, settings);
@@ -71,6 +77,12 @@ export function startGame({ levels, settings, text, art, sound }) {
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); });
   addEventListener('pagehide', leave);
+  gamesButton.addEventListener('click', () => {
+    leave(); // the hub may load slowly, and the ball mustn't move meanwhile
+    // Pausing focuses Resume, where an Enter key still held down would press it.
+    gamesButton.focus({ preventScroll: true });
+    location.assign(GAMES_HUB);
+  });
 
   // Browsers differ in which part of a tap lets sound start, so all of them try,
   // every time, because a phone may stop the sound while it's locked.
