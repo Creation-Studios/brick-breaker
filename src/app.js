@@ -83,6 +83,12 @@ export function startGame({ levels, settings, text, art, sound }) {
     gamesButton.focus({ preventScroll: true });
     location.assign(GAMES_HUB);
   });
+  // Browser Back can show the page just as it was left, with focus still on
+  // Games. Enter should press the open screen's main button, not leave again.
+  addEventListener('pageshow', (event) => {
+    if (!event.persisted || document.activeElement !== gamesButton) return;
+    document.querySelector('.screen:not([hidden]) button:not([hidden])')?.focus({ preventScroll: true });
+  });
 
   // Browsers differ in which part of a tap lets sound start, so all of them try,
   // every time, because a phone may stop the sound while it's locked.

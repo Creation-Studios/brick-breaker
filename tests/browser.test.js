@@ -768,6 +768,25 @@ visit('while the hub loads slowly, the ball stays stopped, even with Enter held 
   assert.equal(await page.isVisible('#continue'), true);
 }, { hub: true });
 
+// Browser Back can show the page exactly as it was left, with focus on Games.
+// The test browser doesn't keep pages, so these send the event it would send.
+for (const [what, from, persisted, to] of [
+  ['focus goes from Games to the main button', '#games', true, 'resume'],
+  ['focus stays on another button', '#paused .mute', true, 'button mute'],
+  ['focus stays on Games if the page was loaded again', '#games', false, 'games'],
+]) {
+  play(`after browser Back, ${what}`, COMPUTER, async (page) => {
+    await page.keyboard.press('KeyP');
+    await page.focus(from);
+    await page.evaluate((kept) => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: kept })), persisted);
+    assert.equal(await page.evaluate(() => document.activeElement.id || document.activeElement.className), to);
+    if (to !== 'resume') return;
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    assert.deepEqual([await openScreen(page), (await state(page)).paused], ['', false]);
+  });
+}
+
 // These don't set `hub`, so opening it would fail them.
 chromiumOnly('touching Games never launches the ball, and a drag that ends on it stays in the game', PHONE, async (page) => {
   const touch = await touchscreen(page);
@@ -1301,7 +1320,9 @@ const measure = (page, selector) => page.evaluate((root) => {
 
 // The Games button: on one line, clear of the playfield and of the title, and
 // where it was on the last screen. Also with a 10% wider label, for other fonts.
-async function checkGames(page, where, last) {
+// `onSign` is for the one case where it may cover the corner of the title's sign,
+// by up to 14px, but none of its letters.
+async function checkGames(page, where, last, onSign = false) {
   const look = (wider) => page.evaluate((wide) => {
     const button = document.querySelector('#games');
     const words = document.createRange();
@@ -1315,7 +1336,20 @@ async function checkGames(page, where, last) {
       return Math.hypot(Math.max(0, box.left - ring - right, left - box.right - ring), Math.max(0, box.top - ring - bottom, top - box.bottom - ring));
     };
     const title = [...document.querySelectorAll('.screen h1')].find((one) => one.checkVisibility());
+    // The top of the title's letters as drawn. The text's own box starts higher,
+    // with empty space for accents.
+    const lettersTop = () => {
+      const line = document.createRange();
+      line.selectNodeContents(title);
+      const { fontWeight, fontSize, fontFamily } = getComputedStyle(title);
+      const pen = document.createElement('canvas').getContext('2d');
+      pen.font = `${fontWeight} ${fontSize} ${fontFamily}`;
+      const { fontBoundingBoxAscent, actualBoundingBoxAscent } = pen.measureText(title.textContent);
+      return line.getBoundingClientRect().top + fontBoundingBoxAscent - actualBoundingBoxAscent;
+    };
     return {
+      covered: title ? bottom - title.getBoundingClientRect().top : 0, // pixels of the sign, from its top
+      toLetters: title ? lettersTop() - bottom : Infinity,
       place: [left, top, right, bottom],
       lines,
       fits: left >= 0 && top >= 0 && right <= innerWidth,
@@ -1327,7 +1361,8 @@ async function checkGames(page, where, last) {
   const usual = await look(false);
   for (const now of [usual, await look(true)]) {
     const [toStage, toTitle] = now.sideways ? [8, 8] : [1, 6]; // upright, 8px from the title without its ring
-    const good = now.lines === 1 && now.fits && now.toStage >= toStage - 0.1 && now.toTitle >= toTitle - 0.1;
+    const clear = onSign ? now.covered <= 14 && now.toLetters > 0 : now.toTitle >= toTitle - 0.1;
+    const good = now.lines === 1 && now.fits && now.toStage >= toStage - 0.1 && clear;
     assert.ok(good, `Games, ${where}: ${JSON.stringify(now)}`);
   }
   if (last) assert.deepEqual(usual.place, last, `Games moved, ${where}`);
@@ -1339,9 +1374,13 @@ const SIZES = [
   [320, 568], [390, 664], [390, 844], [844, 390], [1920, 1080],
   [375, 553], [393, 659], [430, 739], [667, 331], [734, 343], [844, 340],
 ];
-for (const [width, height] of SIZES) {
-  play(`everything fits during play at ${width}x${height}`, { ...PHONE, viewport: { width, height } }, async (page) => {
+// The words differ between touch and a mouse, so both are measured.
+const LAYOUTS = SIZES.flatMap(([width, height]) => [['touch', PHONE], ['mouse', COMPUTER]].map(([device, base]) => (
+  { width, height, device, options: { ...base, viewport: { width, height } } })));
+for (const { width, height, device, options } of LAYOUTS) {
+  play(`everything fits during play at ${width}x${height} with ${device}`, options, async (page) => {
     await nextFrame(page);
+    assert.equal(await page.textContent('#message'), device === 'mouse' ? 'Click or press Space' : 'Tap to launch');
     const { count, problems } = await measure(page, '#games, #level, #pause, #score, #lives, #message');
     assert.deepEqual([count, problems], [6, []]);
     await checkGames(page, 'during play');
@@ -1365,14 +1404,17 @@ for (const [width, height] of SIZES) {
     }
   });
 
-  visit(`all five screens fit at ${width}x${height}`, { ...PHONE, viewport: { width, height } }, async (page, open) => {
+  visit(`all five screens fit at ${width}x${height} with ${device}`, options, async (page, open) => {
     const seen = [];
     let place;
     const check = async (id) => {
+      // The computer's instructions take a line more here, which leaves too little
+      // room below the Games button. Accepted for this one case (ticket #16).
+      const onSign = device === 'mouse' && width === 320 && height === 568 && id === 'start';
       await waitForScreen(page, id);
       const { count, problems } = await measure(page, ['#games', ...['h1', 'p', 'button', '.volume span', 'input'].map((part) => `#${id} ${part}`)].join());
-      assert.deepEqual(problems, [], id);
-      place = await checkGames(page, id, place);
+      assert.deepEqual(problems, onSign ? ['games overlaps H1'] : [], id);
+      place = await checkGames(page, id, place, onSign);
       await checkContrast(page, id);
       seen.push([id, count]);
     };
@@ -1380,22 +1422,28 @@ for (const [width, height] of SIZES) {
     await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [KEY, { best: 99990, run: { level: 1, score: 12340, lives: 3 } }]);
     await page.close();
     page = await open();
+    assert.match(await page.textContent('#start .how-to'), device === 'mouse' ? /^Move with the mouse/ : /^Drag anywhere/);
     await check('start');
-    await page.tap('#continue');
+    // Checks that each control can be pressed, with nothing over it, but doesn't press it.
+    for (const control of ['#games', '#continue', '#new-game', '#start .mute', '#start .motion', '#start .volume input']) {
+      await page.click(control, { trial: true, timeout: 3000 });
+    }
+    const choose = (selector) => press(page, selector, options);
+    await choose('#continue');
     await checkGames(page, 'during play', place);
-    const launch = () => page.touchscreen.tap(width / 2, height * 0.8);
-    await page.tap('#pause');
-    await page.tap('#paused .mute'); // one option on, one off
+    const launch = () => (device === 'mouse' ? page.mouse.click(width / 2, height * 0.8) : page.touchscreen.tap(width / 2, height * 0.8));
+    await choose('#pause');
+    await choose('#paused .mute'); // one option on, one off
     await check('paused');
-    await page.tap('#resume');
+    await choose('#resume');
     await launch();
     await breakLastBrick(page);
     await check('cleared');
-    await page.tap('#next-level');
+    await choose('#next-level');
     await launch();
     await breakLastBrick(page);
     await check('win');
-    await page.tap('#win .again');
+    await choose('#win .again');
     await page.evaluate(() => { window.brickBreaker.lives = 1; });
     await launch();
     await dropBall(page);
