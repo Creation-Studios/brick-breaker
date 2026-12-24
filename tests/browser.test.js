@@ -722,18 +722,17 @@ play('leaving during level 1 keeps the best score and offers no Continue', PHONE
   assert.equal(await page.isVisible('#continue'), false);
 }, { hub: true });
 
-visit('while the hub loads slowly, the ball stays stopped, even with Enter held down', COMPUTER, async (page) => {
+// Continues level 2 on the last life with Games focused, runs `reach`, then holds
+// the key for about 0.9 seconds while the hub loads slowly. Checks that the hub
+// opens, goes back, and returns what the page looked like from the press on.
+async function holdOnGames(page, key, reach) {
   let answer;
   const slow = new Promise((resolve) => { answer = resolve; });
   // Requests the browser has since given up on can't be answered.
   await page.route(HUB, async (route) => { await slow; await answerHub(route).catch(() => {}); });
-  const run = { level: 1, score: 350, lives: 1 };
-  await save(page, { best: 700, run });
+  await save(page, { best: 700, run: { level: 1, score: 350, lives: 1 } });
   await page.reload();
   await page.click('#continue');
-  await startBall(page);
-  await dropBall(page); // the last life, about to be lost
-  await page.evaluate(() => { window.brickBreaker.ball.y = 300; });
   await tabTo(page, '#games');
   // Playwright can't look at a page that is on its way to another, so the page
   // keeps its own record from the press until it closes.
@@ -743,30 +742,63 @@ visit('while the hub loads slowly, the ball stays stopped, even with Enter held 
       if (seen.length) return;
       const look = () => {
         const { paused, status, ball } = window.brickBreaker;
-        seen.push(JSON.stringify([paused, status, ball.x, ball.y, document.activeElement.id]));
+        seen.push({ paused, status, x: ball.x, y: ball.y, focused: document.activeElement.id });
       };
       look();
       setInterval(look, 10);
     });
     addEventListener('pagehide', () => sessionStorage.setItem('seen', JSON.stringify(seen)));
   });
-  for (let i = 0; i < 10; i++) {
-    await page.keyboard.down('Enter'); // the first press, then the key repeating
+  await startBall(page);
+  await reach(page);
+  for (let i = 0; i < 18; i++) {
+    await page.keyboard.down(key); // the first press, then the key repeating
     await page.waitForTimeout(50);
   }
-  await page.keyboard.up('Enter');
+  await page.keyboard.up(key);
   answer();
   await page.waitForURL(HUB);
   await page.goBack();
   await page.waitForFunction(() => window.brickBreaker?.paused);
   const seen = await page.evaluate(() => JSON.parse(sessionStorage.getItem('seen')));
   assert.ok(seen.length > 20, `only ${seen.length} looks`);
-  assert.equal(new Set(seen).size, 1, 'nothing changed while the hub loaded');
-  const [paused, status, , , focused] = JSON.parse(seen[0]);
-  assert.deepEqual([paused, status, focused], [true, 'playing', 'games']);
-  assert.deepEqual((await saved(page)).run, run);
-  assert.equal(await page.isVisible('#continue'), true);
-}, { hub: true });
+  return seen;
+}
+
+for (const key of ['Enter', 'Space']) {
+  visit(`while the hub loads slowly, the ball stays stopped, even with ${key} held down`, COMPUTER, async (page) => {
+    // The last life, lost in under half a second if the ball isn't stopped.
+    const seen = await holdOnGames(page, key, async () => {
+      await dropBall(page);
+      await page.evaluate(() => { window.brickBreaker.ball.y = 430; });
+    });
+    assert.equal(new Set(seen.map((one) => JSON.stringify(one))).size, 1, 'nothing changed while the hub loaded');
+    const { paused, status, focused } = seen[0];
+    assert.deepEqual([paused, status, focused], [true, 'playing', 'games']);
+    const { best, run } = await saved(page);
+    assert.deepEqual([best, run], [700, { level: 1, score: 350, lives: 1 }]);
+    assert.equal(await page.isVisible('#continue'), true);
+  }, { hub: true });
+
+  // The end screen opens during the hold and takes the focus. The key may then
+  // press its button, but the hub still opens and nothing saved changes.
+  for (const [what, end, status, run] of [
+    ['a level ends', breakLastBrick, 'cleared', { level: 2, score: 360, lives: 1 }],
+    ['Game over', dropBall, 'gameover', null],
+  ]) {
+    visit(`holding ${key} on Games just after ${what} opens a slow hub and changes nothing saved`, COMPUTER, async (page) => {
+      const seen = await holdOnGames(page, key, async () => {
+        await end(page);
+        await page.waitForFunction((wanted) => window.brickBreaker.status === wanted, status);
+        assert.equal(await openScreen(page), '', 'the end screen is not open yet');
+      });
+      assert.equal(seen[0].status, status);
+      assert.ok(seen.every((one) => one.status !== 'playing'), 'the ball never launches');
+      const now = await saved(page);
+      assert.deepEqual([now.best, now.run], [700, run]);
+    }, { hub: true });
+  }
+}
 
 // Browser Back can show the page exactly as it was left, with focus on Games.
 // The test browser doesn't keep pages, so these send the event it would send.

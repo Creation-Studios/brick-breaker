@@ -83,6 +83,16 @@ export function startGame({ levels, settings, text, art, sound }) {
     gamesButton.focus({ preventScroll: true });
     location.assign(GAMES_HUB);
   });
+  // Browsers press a button when Space is released, by when an end screen may
+  // have taken the focus. This leaves as soon as Space goes down, as Enter does.
+  gamesButton.addEventListener('keydown', (event) => {
+    if (event.code !== 'Space') return;
+    event.preventDefault();
+    if (!event.repeat) gamesButton.click();
+  });
+  gamesButton.addEventListener('keyup', (event) => {
+    if (event.code === 'Space') event.preventDefault(); // or some browsers press it again
+  });
   // Browser Back can show the page just as it was left, with focus still on
   // Games. Enter should press the open screen's main button, not leave again.
   addEventListener('pageshow', (event) => {
