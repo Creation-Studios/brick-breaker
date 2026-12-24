@@ -178,7 +178,7 @@ Not failures. Recheck that none has become worse.
   - the button covers any part of a title in a window at least 600 px high
   - the button covers any letter of a title in a window at least 600 px wide and 300 px high
   - the button covers a title at any listed size, beyond the exception in check 10
-- If Enter is held on Games as a level ends and the hub is slow, the next level or a new game may show briefly before the hub opens. It is a failure if the hub doesn't open, the ball launches, or the best score or Continue level changes.
+- If Enter or Space is held on Games as a level ends and the hub is slow, the next level or a new game may show briefly before the hub opens. It is a failure if the hub doesn't open, the ball launches, or the best score or Continue level changes.
 - The game freezes at the first sound on an iPhone older than iOS 15.4.
 - With the game open in two tabs, the older tab can overwrite the newer best score and saved level.
 
