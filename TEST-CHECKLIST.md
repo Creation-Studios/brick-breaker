@@ -144,7 +144,7 @@ Take pictures of every screen and all three levels at the five sizes, and look a
 
 ### Small windows and README
 
-- [ ] Compare Start with "Known and accepted", with touch and mouse, with and without Continue, at 320×540, 340×568, 400×500, 420×420, 481×481, 700×481 and 1366×500. Press every control
+- [ ] Compare Start with "Known and accepted", with touch and mouse, with and without Continue, at 320×540, 340×568, 400×500, 420×420, 481×481, 700×481, 1366×500, 700×230, 320×220, 320×600 and 600×300. At 700×230, 320×220, 320×600 and 600×300, compare the other four screens too. Press the middle of every control that could be pressed before #16
 - [ ] The README covers all five points in the standards and matches the game [#16: 26]
 
 ## Needs a person with an iPhone
@@ -167,17 +167,17 @@ Not failures. Recheck that none has become worse.
 - A thumb held through Pause and Resume must be lifted before it works again.
 - New game replaces the saved level without asking. The best score stays.
 - The pause screen has no restart button.
-- On screens smaller than the listed sizes, such as 320×454 and 568×232, the title, the volume slider or the score is partly cut off.
-- The Games button covers part of the Start screen's title in these cases (#16, sizes approximate):
-  - **Mouse at 320×568 with Continue showing:** the sign's corner, by about 13 px. Never the letters.
-  - **Wide windows 481 to 520 px high:** the sign's corner, by up to 15 px from its top. Never the letters. The covered part is about 12 px wide, or up to 43 px in nearly square windows.
-  - **Unlisted upright screens less than 480 px wide and up to 585 px high:** part of the sign, and at some sizes some letters.
-  - **Nearly square windows up to 480 px high and 550 px wide:** part of the sign, and at some sizes some letters.
+- On screens smaller than the listed sizes, such as 320×454 and 568×232, the title, the volume slider or the score is partly cut off. In very short windows, some controls are off screen. Both were so before #16.
+- At sizes that aren't listed, the Games button may cover part of the title on any of the five screens, including letters. In tiny windows it may also overlap the edge of another button (#16).
+- With a mouse at 320×568, on Start with Continue showing, the Games button covers the corner of the title's sign by about 13 px. This is the exception in check 10 of #16.
 
-  It is a failure if:
-  - Games, Continue, New game, Mute or Reduced motion can't be pressed
-  - the volume slider is cut off more than in the live version from before #16
-  - the button covers the title in any other case, or covers letters where this says never
+  For these three, it is a failure if, at any size from 320×200 up:
+  - Games isn't fully on screen, or can't be pressed
+  - pressing the middle of any other control doesn't work where it did before #16 (`3d840b1`)
+  - the volume slider is cut off more than before #16
+  - the button covers any part of a title in a window at least 600 px high
+  - the button covers any letter of a title in a window at least 600 px wide and 300 px high
+  - the button covers a title at any listed size, beyond the exception in check 10
 - If Enter is held on Games as a level ends and the hub is slow, the next level or a new game may show briefly before the hub opens. It is a failure if the hub doesn't open, the ball launches, or the best score or Continue level changes.
 - The game freezes at the first sound on an iPhone older than iOS 15.4.
 - With the game open in two tabs, the older tab can overwrite the newer best score and saved level.
